@@ -18,10 +18,18 @@ const (
 	insertBatchSize = 1000
 )
 
+type archive interface {
+	Insert(ctx context.Context, events []github.AuditEvent) error
+}
+
+type eventSource interface {
+	AuditEvents(ctx context.Context, org, token, afterCursor string, fn func(page []github.AuditEvent, nextCursor string) error) error
+}
+
 // Run performs a single Ingest Run: loads the Cursor from the Store,
 // fetches new Audit Events from GitHub, inserts them into the Archive in
 // batches, and saves the updated Cursor back to the Store after each batch.
-func Run(ctx context.Context, cfg config.Config, bq *BigQueryClient, ghClient *github.AuditClient, store oauth.Store) error {
+func Run(ctx context.Context, cfg config.Config, bq archive, ghClient eventSource, store oauth.Store) error {
 	pair, err := store.Load(ctx)
 	if err != nil {
 		return fmt.Errorf("load cursor: %w", err)
@@ -43,8 +51,12 @@ func Run(ctx context.Context, cfg config.Config, bq *BigQueryClient, ghClient *g
 
 	err = ghClient.AuditEvents(ctx, cfg.GithubOrg, pair.AccessToken, cursor, func(page []github.AuditEvent, nextCursor string) error {
 		buf = append(buf, page...)
-		if len(buf) < insertBatchSize {
+		// The last page has no next cursor. Keep the previous one, so the next
+		// run resumes at the last page, which may since have gained events.
+		if nextCursor != "" {
 			lastCursor = nextCursor
+		}
+		if len(buf) < insertBatchSize {
 			return nil
 		}
 		if err := bq.Insert(ctx, buf); err != nil {
@@ -55,11 +67,11 @@ func Run(ctx context.Context, cfg config.Config, bq *BigQueryClient, ghClient *g
 		buf = buf[:0]
 
 		// Save cursor after each successful batch so we can resume on failure.
-		if nextCursor != "" {
-			if err := saveCursor(ctx, store, pair, nextCursor); err != nil {
+		if lastCursor != "" {
+			if err := saveCursor(ctx, store, pair, lastCursor); err != nil {
 				return fmt.Errorf("save cursor: %w", err)
 			}
-			pair = &oauth.TokenPair{AccessToken: tokenFrom(pair), Cursor: nextCursor}
+			pair = &oauth.TokenPair{AccessToken: tokenFrom(pair), Cursor: lastCursor}
 			lastCursor = ""
 		}
 		return nil
