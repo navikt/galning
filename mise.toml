@@ -1,6 +1,6 @@
 [tools]
 go = "1.27"
-"go:github.com/sethvargo/ratchet" = "0.11.4"
+"go:github.com/sethvargo/ratchet" = "0.12.0"
 
 [tasks."ci:ratchet"]
 description = "Pin GitHub Actions versions"
